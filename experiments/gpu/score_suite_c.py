@@ -74,12 +74,57 @@ def gt_string_checkers(item):
             lambda c: c and item["ground_truth_b"].split(",")[0].split("--")[0].strip().lower() in c.lower())
 
 
+_NEGATORS_RE = re.compile(r"\b(?:not|isn't|doesn't|didn't|wasn't|instead of|"
+                           r"rather than|no longer|without)\b")
+
+
+def _unnegated(c: str, *words) -> bool:
+    """True if any of `words` occurs in `c` (whole-word start, case-insensitive)
+    and is not immediately preceded (within ~30 chars) by a negator -- so
+    "rather than returning" or "not the same" don't count as an occurrence.
+    Found necessary (2026-12-08) because responses routinely state the
+    correct answer by negating the OTHER answer's keyword, e.g. "introduces
+    new material rather than returning to the first section" -- a bare
+    substring check on "return" would wrongly flag that as asserting return.
+    """
+    c = c.lower()
+    for w in words:
+        for m in re.finditer(r"\b" + w, c):
+            window = c[max(0, m.start() - 30):m.start()]
+            if not _NEGATORS_RE.search(window):
+                return True
+    return False
+
+
+def _motif_is_a(c):
+    return bool(c) and _unnegated(c, "same") and _unnegated(c, "transpos", "shift")
+
+
+def _motif_is_b(c):
+    # Mutually exclusive with is_a by construction (2026-12-08 W6 fix): "differ"
+    # matches as a substring of "different", which also commonly co-occurs with
+    # "same"/"transpos" in a correct is_a answer (e.g. "the same melodic idea at
+    # a different pitch"), so is_b must not fire whenever is_a already did.
+    return bool(c) and not _motif_is_a(c) and \
+        ("differ" in c.lower() or "no," in c.lower() or ("not" in c.lower() and "same" not in c.lower()))
+
+
+def _structure_is_a(c):
+    return bool(c) and _unnegated(c, "return", "repeat", "same")
+
+
+def _structure_is_b(c):
+    # Same exclusivity fix as motif (2026-12-08 W6 fix): "different"/"new" can
+    # co-occur with "return"/"same" in a correct is_a answer, so is_b must not
+    # fire whenever is_a already did.
+    return bool(c) and not _structure_is_a(c) and \
+        ("new" in c.lower() or "introduce" in c.lower() or "different" in c.lower())
+
+
 CHECKERS = {"modulation": mod_checkers, "cadence": cadence_checkers,
             "scale": list_checkers, "style": list_checkers,
-            "motif": lambda item: (lambda c: c and "same" in c.lower() and ("transpos" in c.lower() or "shift" in c.lower()),
-                                    lambda c: c and ("differ" in c.lower() or "no," in c.lower() or ("not" in c.lower() and "same" not in c.lower()))),
-            "structure": lambda item: (lambda c: c and ("return" in c.lower() or "repeat" in c.lower() or "same" in c.lower()),
-                                        lambda c: c and ("new" in c.lower() or "introduce" in c.lower() or "different" in c.lower()))}
+            "motif": lambda item: (_motif_is_a, _motif_is_b),
+            "structure": lambda item: (_structure_is_a, _structure_is_b)}
 
 
 def evidence_value_tokens(tool_report_a: str) -> list[str]:
